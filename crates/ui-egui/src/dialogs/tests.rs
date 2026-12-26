@@ -270,3 +270,25 @@ fn the_open_dialog_reads_the_caret_word_and_the_shape_click() {
         assert!(super::open_keys(&h.ctx).is_empty());
     }
 }
+
+#[test]
+fn language_dialog_exposes_selected_listbox_option() {
+    use egui::accesskit::Role;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 400, 100], "text": "hello"})).unwrap();
+    session.execute("format.language", &json!({"lang": "en-GB"})).unwrap();
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.state_mut().open_dialog("language", Value::Null);
+    h.run_steps(3);
+    assert!(h.query_all_by_role_and_label(Role::ListBox, "Language").next().is_some());
+    let en_gb = crate::squiggles::display_lang_name(&h.ctx, "en-GB");
+    let en_us = crate::squiggles::display_lang_name(&h.ctx, "en-US");
+    let selected_of = |h: &Harness<'_, SlideApp>, name: &str| {
+        h.query_all_by_role(Role::ListBoxOption)
+            .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+            .and_then(|node| node.accesskit_node().is_selected())
+    };
+    assert_eq!(selected_of(&h, &en_gb), Some(true));
+    assert_eq!(selected_of(&h, &en_us), Some(false));
+}
