@@ -46,20 +46,20 @@ fn text_pane_types_adds_and_demotes() {
     let typed = "Test";
     h.event(egui::Event::Text(typed.into()));
     h.run_steps(2);
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(4);
     let demoted = levels(&h);
     assert_eq!(&demoted[..2], &added[..2]);
     assert_eq!(demoted.len(), added.len());
-    assert_eq!(demoted[2].0, typed, "the added line takes focus and Tab commits its draft");
+    assert_eq!(demoted[2].0, typed, "the added line takes focus and Alt+Shift+Right commits its draft");
     assert!(demoted[2].1 > added[2].1);
 
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
     h.run_steps(4);
     let promoted = levels(&h);
     assert_eq!(&promoted[..2], &demoted[..2]);
     assert_eq!(promoted[2].0, demoted[2].0);
-    assert_eq!(promoted[2].1, added[2].1, "Tab keeps focus so Shift+Tab promotes the same node");
+    assert_eq!(promoted[2].1, added[2].1, "Alt+Shift+Right keeps focus so Alt+Shift+Left promotes the same node");
 
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.key_press(egui::Key::Backspace);
@@ -67,11 +67,11 @@ fn text_pane_types_adds_and_demotes() {
     h.key_press(egui::Key::Backspace);
     h.run_steps(2);
     assert_eq!(levels(&h), promoted, "an empty draft cannot remove a node whose engine text is still nonempty");
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(3);
     let emptied = levels(&h);
     assert_eq!(emptied.len(), promoted.len());
-    assert!(emptied[2].0.is_empty(), "Tab commits the empty draft before changing the outline");
+    assert!(emptied[2].0.is_empty(), "Alt+Shift+Right commits the empty draft before changing the outline");
     h.key_press(egui::Key::Backspace);
     h.run_steps(4);
     assert_eq!(levels(&h), added[..2], "empty Backspace removes one node and preserves its neighbours");
@@ -79,14 +79,14 @@ fn text_pane_types_adds_and_demotes() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.key_press(egui::Key::Backspace);
     h.run_steps(2);
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(3);
     h.key_press(egui::Key::Backspace);
     h.run_steps(4);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.key_press(egui::Key::Backspace);
     h.run_steps(2);
-    h.key_press(egui::Key::Tab);
+    h.key_press_modifiers(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::ArrowRight);
     h.run_steps(3);
     let singleton = levels(&h);
     assert_eq!(singleton.len() + 1, initial.len());
@@ -96,6 +96,46 @@ fn text_pane_types_adds_and_demotes() {
     h.key_press(egui::Key::Backspace);
     h.run_steps(3);
     assert_eq!(levels(&h), singleton, "empty Backspace keeps the last node");
+}
+
+#[test]
+fn tab_moves_focus_out_of_text_pane_field_and_buttons_promote_demote() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("insert.smartArt", &json!({"kind": "list", "items": ["Plan", "Build"]})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.pane = Some("smartart".into());
+    h.run_steps(3);
+    let before = levels(&h);
+
+    line(&h, "Plan").click();
+    h.run_steps(2);
+    assert!(line(&h, "Plan").is_focused(), "clicking the first line focuses it");
+
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(!line(&h, "Plan").is_focused(), "Tab leaves the first diagram text field");
+    assert!(line(&h, "Build").is_focused(), "Tab moves focus to the next diagram text field");
+    assert_eq!(levels(&h), before, "Tab does not demote the node");
+
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(!line(&h, "Build").is_focused(), "Tab leaves the last diagram text field");
+    assert_eq!(levels(&h), before, "Tab does not demote the last node");
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(3);
+    assert!(line(&h, "Build").is_focused(), "Shift+Tab moves focus back into the last diagram text field");
+    assert_eq!(levels(&h), before, "Shift+Tab does not promote the node");
+
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Demote").click();
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 1, "Demote button demotes the active diagram node");
+    assert!(!line(&h, "Build").is_focused(), "Demote button does not reclaim focus into the text field");
+
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Promote").click();
+    h.run_steps(3);
+    assert_eq!(levels(&h)[1].1, 0, "Promote button promotes the active diagram node");
 }
 
 #[test]
