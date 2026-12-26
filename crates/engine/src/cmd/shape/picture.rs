@@ -67,8 +67,10 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
     let media = s.edit(|doc, _| doc.add_media(&name, ct, bytes).ok_or_else(|| bad("picture.change", NO_ID_SPACE)))?;
     edit_shapes(s, p, "picture.change", |sh| {
         if let deckcraft_model::ShapeKind::Picture { fill } = &mut sh.kind {
+            if fill.media != media {
+                fill.svg = None;
+            }
             fill.media = media;
-            fill.svg = None;
             fill.crop = [0.0; 4];
             fill.artistic = None;
         }
@@ -127,9 +129,9 @@ mod tests {
     use super::*;
     use crate::cmd::base64_encode;
 
-    fn tiny_png() -> Vec<u8> {
+    fn tiny_png(rgba: [u8; 4]) -> Vec<u8> {
         let mut png = Vec::new();
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 120, 220, 255])))
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba)))
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         png
@@ -159,13 +161,19 @@ mod tests {
     #[test]
     fn picture_change_clears_svg_reference() {
         let mut s = Session::with_new();
-        let data = base64_encode(&tiny_png());
+        let data = base64_encode(&tiny_png([20, 120, 220, 255]));
+        let other = base64_encode(&tiny_png([220, 40, 20, 255]));
         let r = s.execute("insert.picture", &json!({"name": "a.png", "data": data})).unwrap();
         let id = ShapeId(r["id"].as_u64().unwrap() as u32);
         let before = fill_of(&s, id).media;
         let svg = attach_svg(&mut s, id);
         assert_eq!(fill_of(&s, id).svg, Some(svg));
-        s.execute("picture.change", &json!({"ids": [id.0], "name": "b.png", "data": data})).unwrap();
+        // Deduplicated identical bytes keep the same MediaId and preserve the SVG reference.
+        s.execute("picture.change", &json!({"ids": [id.0], "name": "same.png", "data": data})).unwrap();
+        let same = fill_of(&s, id);
+        assert_eq!((same.media, same.svg), (before, Some(svg)));
+        // Distinct image bytes replace the MediaId and clear the SVG reference.
+        s.execute("picture.change", &json!({"ids": [id.0], "name": "b.png", "data": other})).unwrap();
         let after = fill_of(&s, id);
         assert_ne!(after.media, before);
         assert_eq!(after.svg, None);
@@ -174,7 +182,7 @@ mod tests {
     #[test]
     fn picture_reset_preserves_svg_unless_restoring_artistic_original() {
         let mut s = Session::with_new();
-        let data = base64_encode(&tiny_png());
+        let data = base64_encode(&tiny_png([20, 120, 220, 255]));
         let r = s.execute("insert.picture", &json!({"name": "a.png", "data": data})).unwrap();
         let id = ShapeId(r["id"].as_u64().unwrap() as u32);
         let media = fill_of(&s, id).media;
@@ -186,7 +194,7 @@ mod tests {
 
         let original = s
             .edit(|doc, sel| {
-                let original = doc.add_media("orig.png", "image/png", tiny_png()).unwrap();
+                let original = doc.add_media("orig.png", "image/png", tiny_png([220, 40, 20, 255])).unwrap();
                 let shapes = crate::shapes_mut(doc, sel).unwrap();
                 if let Some(sh) = deckcraft_model::find_shape_mut(shapes, id)
                     && let ShapeKind::Picture { fill } = &mut sh.kind
@@ -196,6 +204,7 @@ mod tests {
                 Ok(original)
             })
             .unwrap();
+        assert_ne!(original, media);
         s.execute("picture.reset", &json!({"ids": [id.0]})).unwrap();
         let reset = fill_of(&s, id);
         assert_eq!((reset.media, reset.artistic, reset.svg), (original, None, None));

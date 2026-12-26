@@ -176,7 +176,8 @@ fn compress(s: &mut Session, p: &Value) -> Result<Value> {
                 let ShapeKind::Picture { fill } = &mut sh.kind else { continue };
                 let PictureFill { media, crop, svg, .. } = fill.clone();
                 // Destructive crop deletion would rebase `crop` while leaving the full vector SVG unchanged.
-                let cut_crop = delete_cropped && svg.is_none();
+                // Key the cache on effective crop deletion so uncropped SVG and raster siblings share an entry.
+                let cut_crop = delete_cropped && svg.is_none() && real_crop(&crop);
                 let key = (media.0, crop.map(f64::to_bits), w.to_bits(), h.to_bits(), cut_crop);
                 let hit = match cache.get(&key) {
                     Some(v) => *v,
@@ -497,5 +498,47 @@ mod tests {
         assert_eq!(raster_fill.svg, None);
         let raster_img = image::load_from_memory(&doc.media(raster_fill.media).unwrap().data).unwrap();
         assert_eq!((raster_img.width(), raster_img.height()), (96, 192));
+    }
+
+    #[test]
+    fn uncropped_svg_and_raster_siblings_share_compression_cache_entry() {
+        let mut s = Session::with_new();
+        let original = png(800, 800);
+        let original_len = original.len();
+        let svg_bytes = b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec();
+        s.edit(|doc, _| {
+            let media = doc.add_media("shared.png", "image/png", original).ok_or_else(|| bad("test", "media"))?;
+            let svg = doc.add_media("shared.svg", "image/svg+xml", svg_bytes).ok_or_else(|| bad("test", "svg"))?;
+            let slide = Arc::make_mut(doc.slides.first_mut().ok_or_else(|| bad("test", "slide"))?);
+            let xfrm = Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 72.0, 72.0));
+            slide.shapes.push(Shape {
+                id: ShapeId(70_130),
+                xfrm,
+                kind: ShapeKind::Picture { fill: PictureFill { media, svg: Some(svg), ..Default::default() } },
+                ..Default::default()
+            });
+            slide.shapes.push(Shape {
+                id: ShapeId(70_131),
+                xfrm,
+                kind: ShapeKind::Picture { fill: PictureFill { media, ..Default::default() } },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        let result = s.execute("picture.compress", &json!({"all": true, "ppi": 96, "deleteCropped": true})).unwrap();
+        assert_eq!(result["pictures"], 2);
+        assert_eq!(result["before"].as_u64(), Some(original_len as u64));
+        let doc = &s.doc().unwrap().doc;
+        let slide = doc.slides.first().unwrap();
+        let ShapeKind::Picture { fill: svg_fill } = &slide.shapes.iter().find(|sh| sh.id == ShapeId(70_130)).unwrap().kind else {
+            panic!("picture expected");
+        };
+        let ShapeKind::Picture { fill: raster_fill } = &slide.shapes.iter().find(|sh| sh.id == ShapeId(70_131)).unwrap().kind else {
+            panic!("picture expected");
+        };
+        assert_eq!(svg_fill.media, raster_fill.media);
+        assert_eq!(result["after"].as_u64(), Some(doc.media(svg_fill.media).unwrap().data.len() as u64));
     }
 }
