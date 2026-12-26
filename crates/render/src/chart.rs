@@ -230,8 +230,8 @@ fn measure_label_width(rctx: &Ctx, text: &str, size: f64) -> f64 {
     deckcraft_text::layout(rctx, &shape, &body, &opts).content_width
 }
 
-fn clipped_wrapped_label_layout(rctx: &Ctx, text: &str, r: Rect, style: LabelStyle) -> deckcraft_text::TextLayout {
-    let LabelStyle { size, align, anchor, col, bold } = style;
+fn clipped_wrapped_label_layout_inner(rctx: &Ctx, text: &str, r: Rect, style: &LabelStyle, shrink: bool) -> deckcraft_text::TextLayout {
+    let LabelStyle { size, align, anchor, col, bold } = *style;
     let mut body = TextBody::from_text(text);
     body.body.inset_l = Some(0.0);
     body.body.inset_r = Some(0.0);
@@ -239,7 +239,9 @@ fn clipped_wrapped_label_layout(rctx: &Ctx, text: &str, r: Rect, style: LabelSty
     body.body.inset_b = Some(0.0);
     body.body.anchor = Some(anchor);
     body.body.wrap = Some(true);
-    body.body.autofit = Some(AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+    if shrink {
+        body.body.autofit = Some(AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+    }
     for p in &mut body.paragraphs {
         p.props.align = Some(align);
         p.props.bullet = Some(Bullet::None);
@@ -256,15 +258,32 @@ fn clipped_wrapped_label_layout(rctx: &Ctx, text: &str, r: Rect, style: LabelSty
         rctx,
         &tmp,
         &body,
-        &deckcraft_text::Opts { rect: r, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
+        &deckcraft_text::Opts { rect: r, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: !shrink },
     )
 }
 
-fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
-    let layout = clipped_wrapped_label_layout(rctx, text, r, style);
+#[cfg(test)]
+fn clipped_wrapped_label_layout(rctx: &Ctx, text: &str, r: Rect, style: LabelStyle) -> deckcraft_text::TextLayout {
+    clipped_wrapped_label_layout_inner(rctx, text, r, &style, true)
+}
+
+/// Lay out a horizontal bar chart category label: keep single-line labels at full `size` inside
+/// `single_rect` (at least `2 * base` tall), and shrink-fit wrapped or multiline labels inside
+/// `band_rect` so they stay within their own band.
+fn category_label_layout(rctx: &Ctx, text: &str, band_rect: Rect, single_rect: Rect, style: &LabelStyle) -> (deckcraft_text::TextLayout, Rect) {
+    let unshrunk = clipped_wrapped_label_layout_inner(rctx, text, band_rect, style, false);
+    if unshrunk.lines.len() <= 1 {
+        (clipped_wrapped_label_layout_inner(rctx, text, single_rect, style, false), single_rect)
+    } else {
+        (clipped_wrapped_label_layout_inner(rctx, text, band_rect, style, true), band_rect)
+    }
+}
+
+fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, rects: (Rect, Rect), style: LabelStyle) {
+    let (layout, clip_rect) = category_label_layout(rctx, text, rects.0, rects.1, &style);
     ctx.set_transform(m);
-    ctx.push_clip_layer(&r.to_path(0.1));
-    crate::draw_layout(ctx, &layout, r, m);
+    ctx.push_clip_layer(&clip_rect.to_path(0.1));
+    crate::draw_layout(ctx, &layout, clip_rect, m);
     ctx.pop_layer();
 }
 
@@ -930,14 +949,18 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
     for (i, name) in c.categories.iter().enumerate().filter(|_| xscale.is_none()) {
         let mid = if horiz { plot.y0 + band * (slot(i) + 0.5) } else { plot.x0 + band * (slot(i) + 0.5) };
         if horiz {
+            let x0 = area.x0;
+            let x1 = (plot.x0 - base * 0.4).max(area.x0 + 1.0);
             let half_h = band * 0.48;
-            let label_rect = Rect::new(area.x0, (mid - half_h).max(plot.y0), (plot.x0 - base * 0.4).max(area.x0 + 1.0), (mid + half_h).min(plot.y1));
+            let band_rect = Rect::new(x0, (mid - half_h).max(plot.y0), x1, (mid + half_h).min(plot.y1));
+            let single_half_h = half_h.max(base);
+            let single_rect = Rect::new(x0, (mid - single_half_h).max(area.y0), x1, (mid + single_half_h).min(area.y1));
             draw_clipped_wrapped_label(
                 ctx,
                 rctx,
                 m,
                 name,
-                label_rect,
+                (band_rect, single_rect),
                 LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false },
             );
         } else {
@@ -1747,6 +1770,31 @@ mod tests {
             layout.content_height,
             rect.height()
         );
+    }
+
+    #[test]
+    fn single_line_category_label_keeps_full_font_size_on_dense_bar_chart() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        // Same band height as a 20-category 500x400 bar chart: plot.y = 76..415.2, base = 18.0.
+        let base = 18.0;
+        let band = (415.2 - 76.0) / 20.0;
+        let mid = 76.0 + band * 10.5;
+        let band_rect = Rect::new(20.0, mid - band * 0.48, 93.8, mid + band * 0.48);
+        let single_rect = Rect::new(20.0, (mid - base).max(60.0), 93.8, (mid + base).min(460.0));
+        let style = LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: Rgba::BLACK, bold: false };
+
+        let (layout, used_rect) = category_label_layout(&rctx, "Cat 1", band_rect, single_rect, &style);
+        assert_eq!(layout.lines.len(), 1);
+        assert!((layout.font_scale - 1.0).abs() < 1e-6, "short single-line label must not shrink, got {}", layout.font_scale);
+        assert!(!layout.overflow, "single-line label should fit its expanded box {used_rect:?}");
+        assert_eq!(used_rect, single_rect);
+
+        // Wrapped/multiline labels on the same chart still shrink inside the band rect.
+        let (multi, multi_rect) = category_label_layout(&rctx, "North\nAmerica\nSales", band_rect, single_rect, &style);
+        assert_eq!(multi.lines.len(), 3);
+        assert!(multi.font_scale < 1.0, "multiline label must shrink inside band rect");
+        assert_eq!(multi_rect, band_rect);
     }
 
     #[test]
