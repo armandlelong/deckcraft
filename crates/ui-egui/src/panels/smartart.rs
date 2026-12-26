@@ -3,7 +3,7 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::runtime::focus::{self, FocusRequest};
 use craft::ui::text::TextField;
 
 use super::{SlideApp, Ui, Value, json};
@@ -121,7 +121,7 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             })
             .inner
             .unwrap_or_default();
-        let focused_row = rows.iter().find(|(_, out, _)| out.response.has_focus()).map(|(i, _, _)| *i);
+        let focused_row = rows.iter().find(|(_, out, _)| focus::is_focused(&ctx, out.response.id)).map(|(i, _, _)| *i);
         let index = focused_row.unwrap_or(active_row).min(d.nodes.len().saturating_sub(1));
         let buttons = pane_buttons(ui, &d.nodes, index);
         let mut actions = Vec::new();
